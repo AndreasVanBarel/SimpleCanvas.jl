@@ -88,7 +88,7 @@ mutable struct Canvas{T} <: AbstractMatrix{T}
 	updates_immediately::Bool
 	fps::Number # target frames per second under load
 	E_Δt_iteration::Float64 # exponential moving average of the time between iterations
-	framebuffer_size::Tuple{Int,Int} # (width, height) in pixels, kept up to date by the main thread
+	@atomic framebuffer_size::Tuple{Int,Int} # (width, height) in pixels, kept up to date by the main thread, and is only read by the drawing task. The drawing task cannot read the actual window size directly, since that would require a GLFW call that is only allowed on the main thread. 
 
 	# Additional functionality
 	show_fps::Bool
@@ -140,7 +140,7 @@ function canvas(m::AbstractMatrix{T}, width::Integer, height::Integer; name::Str
 	isnothing(C.window) && @error("Window or OpenGL context creation failed.")
 	configure_window(C)
 	framebuffer_size = GLFW.GetFramebufferSize(C.window)
-	C.framebuffer_size = (framebuffer_size.width, framebuffer_size.height)
+	@atomic C.framebuffer_size = (framebuffer_size.width, framebuffer_size.height)
 	configure_context(C)
 
 	map_to_rgb!(C) # Initializes C.rgb
@@ -267,7 +267,7 @@ end
 function make_framebuffer_size_callback(C::Canvas)
 	function framebuffer_size_callback(window::GLFW.Window, width, height)
 		debug("$(C.name) was resized to $width × $height")
-		C.framebuffer_size = (width, height) # The polling task requests the redraw
+		@atomic C.framebuffer_size = (width, height) # The polling task requests the redraw
 		return
 	end
 	return framebuffer_size_callback
@@ -319,13 +319,13 @@ end
 
 function polling_task(C::Canvas)
 	debug("started polling task for $(C.name) on thread $(Threads.threadid())")
-	framebuffer_size = C.framebuffer_size # size at the last requested redraw
+	framebuffer_size = @atomic(C.framebuffer_size) # size at the last requested redraw
 	request_timer_resolution()
 	try 
 		while !isnothing(C.window) && !GLFW.WindowShouldClose(C.window)
 			GLFW.PollEvents()
-			if C.framebuffer_size != framebuffer_size # The window was resized, by the user or by window_size!
-				framebuffer_size = C.framebuffer_size
+			if @atomic(C.framebuffer_size) != framebuffer_size # The window was resized, by the user or by window_size!
+				framebuffer_size = @atomic C.framebuffer_size
 				request_update(C)
 			end
 			if C.show_fps
@@ -438,7 +438,7 @@ end
 function update_draw!(C::Canvas)
 	GLFW.MakeContextCurrent(C.window)
 	C.diagnostic_level >= 1 && println("Canvas '$(C.name)': upload to GPU & redraw")
-	glViewport(0, 0, C.framebuffer_size...) # In case the window was resized
+	glViewport(0, 0, @atomic(C.framebuffer_size)...) # In case the window was resized
 	update!(C) 
 	err = glGetError()
 	if err != 0
