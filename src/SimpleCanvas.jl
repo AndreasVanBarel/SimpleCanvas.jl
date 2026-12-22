@@ -84,10 +84,11 @@ mutable struct Canvas{T} <: AbstractMatrix{T}
 	# Timing and update management
     last_update::UInt64 # last time that update!() was called (time at the start of the call)
 	next_update::UInt64 # earliest next time that a call may yield to the drawing task
-	update_pending::Bool # whether there is a change to m that is not uploaded to the GPU and thus not reflected on the canvas
+	@atomic update_pending::Bool # whether there is a change to m that is not uploaded to the GPU and thus not reflected on the canvas
 	updates_immediately::Bool
 	fps::Number # target frames per second under load
 	E_Δt_iteration::Float64 # exponential moving average of the time between iterations
+	framebuffer_size::Tuple{Int,Int} # (width, height) in pixels, kept up to date by the main thread
 
 	# Additional functionality
 	show_fps::Bool
@@ -130,13 +131,16 @@ function canvas(m::AbstractMatrix{T}, width::Integer, height::Integer; name::Str
 	cmap = default_colormap(T)
     C = Canvas{T}(m, rgb, cmap, nothing, nothing,
 		nothing, nothing, drawing_cond,
-		0, 0, true, default_updates_immediately, default_fps, 1/default_fps,
+		0, 0, true, default_updates_immediately, default_fps, 1/default_fps, (width, height),
 		default_show_fps, default_diagnostic_level, name)
 		
 	# Create a window with an OpenGL context
+	init_glfw()
 	C.window = GLFW.CreateWindow(width, height, name)
 	isnothing(C.window) && @error("Window or OpenGL context creation failed.")
 	configure_window(C)
+	framebuffer_size = GLFW.GetFramebufferSize(C.window)
+	C.framebuffer_size = (framebuffer_size.width, framebuffer_size.height)
 	configure_context(C)
 
 	map_to_rgb!(C) # Initializes C.rgb
@@ -148,7 +152,7 @@ function canvas(m::AbstractMatrix{T}, width::Integer, height::Integer; name::Str
 	# Cref = WeakRef(C) # This reference does not prevent the canvas from being garbage collected
 	C.polling_task = @task polling_task(C)
 	schedule(C.polling_task)
-	C.drawing_task = Threads.@spawn :interactive drawing_task(C)
+	C.drawing_task = spawn_drawing_task(C)
     return C
 end
 
@@ -166,7 +170,8 @@ canvas(T::Type, w::Integer, h::Integer; name::String=default_name) = canvas(zero
 # Initializations #
 ###################
 
-# Initializes GLFW library
+# Initializes GLFW library and sets the hints for the windows created next. Must be called from the main thread.
+# This is called when creating a canvas: at the top level of the module it would only run during precompilation.
 function init_glfw()
 	GLFW.Init() || @error("GLFW failed to initialize")
 
@@ -176,7 +181,6 @@ function init_glfw()
 	GLFW.WindowHint(GLFW.OPENGL_PROFILE, GLFW.OPENGL_CORE_PROFILE);
     GLFW.WindowHint(GLFW.OPENGL_FORWARD_COMPAT, GL_TRUE); # ? Supposedly needed for MacOSX
 end
-init_glfw()
 
 function reset_glfw()
     GLFW.Terminate()
@@ -256,13 +260,14 @@ function close(C::Canvas)
     GLFW.SetWindowShouldClose(C.window, true)
     GLFW.DestroyWindow(C.window)
 	C.window = nothing
+	try_notify(C.drawing_cond) # Lets the drawing task finish
     return
 end
 
 function make_framebuffer_size_callback(C::Canvas)
 	function framebuffer_size_callback(window::GLFW.Window, width, height)
 		debug("$(C.name) was resized to $width × $height")
-		C.update_pending = true
+		C.framebuffer_size = (width, height) # The polling task requests the redraw
 		return
 	end
 	return framebuffer_size_callback
@@ -314,9 +319,15 @@ end
 
 function polling_task(C::Canvas)
 	debug("started polling task for $(C.name) on thread $(Threads.threadid())")
+	framebuffer_size = C.framebuffer_size # size at the last requested redraw
+	request_timer_resolution()
 	try 
 		while !isnothing(C.window) && !GLFW.WindowShouldClose(C.window)
 			GLFW.PollEvents()
+			if C.framebuffer_size != framebuffer_size # The window was resized, by the user or by window_size!
+				framebuffer_size = C.framebuffer_size
+				request_update(C)
+			end
 			if C.show_fps
 				fps = actual_fps(C)
 				GLFW.SetWindowTitle(C.window, "$(C.name) - $(fps) fps")
@@ -329,69 +340,106 @@ function polling_task(C::Canvas)
 		@error("Polling task for $(C.name) closed by error:\n$e")
 	finally
 		debug("polling task closing $(C.name)")
+		release_timer_resolution()
 		close(C)
 	end
 	debug("polling task for $(C.name) finished")
 end
 
+# By default, Windows rounds sleeping times up to multiples of about 15.6ms, which would halve the frame rate and slow down the caller. While a canvas is open, we request a resolution of 1ms. Each request must be matched by a release.
+function request_timer_resolution()
+	Sys.iswindows() || return
+	# Windows 11 ignores the request once the window is covered or minimized, unless the process opts out of that:
+	# PROCESS_POWER_THROTTLING_STATE with Version = 1, ControlMask = IGNORE_TIMER_RESOLUTION (4), StateMask = 0 (off)
+	# This fails without consequences on older versions of Windows.
+	process = ccall((:GetCurrentProcess, "kernel32"), stdcall, Ptr{Cvoid}, ())
+	ccall((:SetProcessInformation, "kernel32"), stdcall, Int32, (Ptr{Cvoid}, Int32, Ref{NTuple{3,UInt32}}, UInt32), process, 4, (0x00000001, 0x00000004, 0x00000000), 12)
+	ccall((:timeBeginPeriod, "winmm"), stdcall, UInt32, (UInt32,), 1)
+	return
+end
+release_timer_resolution() = (Sys.iswindows() && ccall((:timeEndPeriod, "winmm"), stdcall, UInt32, (UInt32,), 1); nothing)
+
+# Spawns the drawing task in a thread pool that has a thread besides the main thread, if there is one. Otherwise, a busy main thread would prevent any drawing.
+# Note: since Julia 1.12, the main thread is part of the interactive pool, which by default has no other threads.
+function spawn_drawing_task(C::Canvas)
+	main_is_interactive = Threads.threadpool(1) == :interactive
+	if Threads.nthreads(:interactive) > (main_is_interactive ? 1 : 0)
+		return Threads.@spawn :interactive drawing_task(C)
+	else
+		return Threads.@spawn :default drawing_task(C)
+	end
+end
+
 function drawing_task(C::Canvas)
 	debug("started drawing task for $(C.name) on thread $(Threads.threadid())")
 
-	init_glfw()
-	sleep(0.1) # Give the main thread some time to create the window and release the OpenGL context
-	timer = nothing 
-
-	t_last_iteration = time() - 1/C.fps # Sets the first guess for Δt_iteration to 1/C.fps
 	α = 0.9 # Exponential moving average coefficient for Δt_iteration
+	t_last_iteration = time_ns()
+	t_next = time_ns() # earliest time at which the next update may start
 
 	try
-		while !isnothing(C.window) && !GLFW.WindowShouldClose(C.window)
-			Δt_iteration = time() - t_last_iteration
-			C.update_pending ? (C.E_Δt_iteration = α*C.E_Δt_iteration + (1-α)*Δt_iteration) : nothing
-			t_last_iteration = time()
+		while true
+			was_idle = wait_for_update(C)
+			isnothing(C.window) && break
+			wait_until(t_next)
+			isnothing(C.window) && break
 
-			update_was_pending = C.update_pending
-			update_was_pending && debug("\n============= Drawing task for $(C.name) iteration start =============")
 			t_start_update_draw = time_ns()
+			Δt_iteration = 1e-9(t_start_update_draw - t_last_iteration)
+			was_idle && (Δt_iteration = min(Δt_iteration, 1/C.fps)) # Time spent idle does not count
+			C.E_Δt_iteration = α*C.E_Δt_iteration + (1-α)*Δt_iteration
+			t_last_iteration = t_start_update_draw
+
 			update_draw!(C)
 			Δt_update_draw = time_ns() - t_start_update_draw
+			debug("Drawing task for $(C.name): update_draw! in $(1e-9Δt_update_draw)s ($(round(Int,1e9/Δt_update_draw)) fps equivalent)")
 
-			update_was_pending && debug("Drawing task for $(C.name): update_draw! in $(1e-9Δt_update_draw)s ($(round(Int,1e9/Δt_update_draw)) fps equivalent)")
-		
-			# In case the update took a long time, we provide the caller with some additional time to do his business. We make it so that at most max_time_fraction of the time goes to the canvas update. If the update takes longer, we allow the caller at least that amount divided by max_time_fraction. The target fps will then not be reached.
-			if Δt_update_draw > 1e9/C.fps*max_time_fraction
-				Δnext_update = round(UInt64, Δt_update_draw/max_time_fraction)
-			else 
-				Δnext_update = round(UInt64, 1e9/C.fps)
-			end # for max_time_fraction < 1, Δnext_update is always at least 1e9/C.fps
-			C.next_update = t_start_update_draw + Δnext_update
-			t_timer = max(Δnext_update - Δt_update_draw, 0)
-
-			update_was_pending && debug("Δnext_update for $(C.name) is $(1e-9Δnext_update)")
-			update_was_pending && debug("wait timer for $(C.name) is $(1e-9t_timer)")
-
-			t_start_idle = time_ns()
-			timer = create_notify_timer(C.drawing_cond, 1e-9t_timer)
-			try_wait(C.drawing_cond)
-			close(timer)
-			Δt_idle = time_ns() - t_start_idle
-
-			update_was_pending && debug("The actual waiting time: $(1e-9Δt_idle), total: $(1e-9(Δt_update_draw+Δt_idle)) ($(round(Int,1e9/(Δt_update_draw+Δt_idle))) fps equivalent)")
+			# In case the update took a long time, we provide the caller with some additional time to do his business. We make it so that at most max_time_fraction of the time goes to the canvas update. The target fps will then not be reached.
+			Δnext_update = round(UInt64, max(1e9/C.fps, Δt_update_draw/max_time_fraction))
+			t_next = t_start_update_draw + Δnext_update
+			C.next_update = t_next
 		end
 	catch e 
-		@error("Drawing task for $(C.name) closed by error:\n$e")
+		isnothing(C.window) || @error("Drawing task for $(C.name) closed by error:\n$e")
 	end
 	debug("drawing task for $(C.name) finished")
 end
 
-function update_draw!(C::Canvas)		
-	GLFW.MakeContextCurrent(C.window)
-	if C.update_pending == true
-		C.diagnostic_level >= 1 && println("Canvas '$(C.name)': upload to GPU & redraw (initiated by polling task)")
-		w,h = GLFW.GetWindowSize(C.window) # get window size
-		glViewport(0, 0, w, h) # In case the window was resized
-		update!(C) 
+# Blocks the calling task until an update is pending or the window is closed. Returns whether it had to wait.
+function wait_for_update(C::Canvas)
+	was_idle = false
+	lock(C.drawing_cond)
+	try
+		while !(@atomic C.update_pending) && !isnothing(C.window)
+			was_idle = true
+			wait(C.drawing_cond)
+		end
+	finally
+		unlock(C.drawing_cond)
 	end
+	return was_idle
+end
+
+# Blocks the calling task until time_ns() reaches t.
+# Note: sleep and Timer rely on Julia's event loop, which may only run when the main thread yields. While the main thread is busy computing they would not return. We therefore let the thread itself sleep, in short steps such that other tasks and the garbage collector are not held up.
+function wait_until(t::UInt64)
+	single_thread = Threads.nthreads(:default) + Threads.nthreads(:interactive) == 1
+	while (now = time_ns()) < t
+		if single_thread
+			sleep(max(1e-9(t - now), 0.001))
+		else
+			Libc.systemsleep(min(1e-9(t - now), 0.001))
+			yield()
+		end
+	end
+end
+
+# Uploads the matrix to the GPU and redraws. May be called from any thread, so this can't use GLFW functions that are restricted to the main thread.
+function update_draw!(C::Canvas)
+	GLFW.MakeContextCurrent(C.window)
+	C.diagnostic_level >= 1 && println("Canvas '$(C.name)': upload to GPU & redraw")
+	glViewport(0, 0, C.framebuffer_size...) # In case the window was resized
+	update!(C) 
 	err = glGetError()
 	if err != 0
 		throw(ErrorException("GL Error code $err"))
@@ -400,17 +448,22 @@ function update_draw!(C::Canvas)
 	return 
 end
 
+# Marks the canvas as changed and wakes the drawing task if needed.
+# If an update was already pending, the drawing task has yet to clear the flag, and it only reads the pixels after that. The atomic swap guarantees that no change is missed.
+@inline function request_update(C::Canvas)
+	was_pending = @atomicswap C.update_pending = true
+	was_pending || try_notify(C.drawing_cond)
+	return
+end
+
 @inline function mark_for_update(C::Canvas)
-	C.update_pending = true
+	request_update(C)
 	if C.updates_immediately
 		t = time_ns()
 		if t > C.next_update
-			# println("Yielding to drawing task, t-C.next_update = $(1e-9(t-C.next_update))")
-			C.diagnostic_level >= 1 && println("Canvas '$(C.name)': notified drawing task (by mark_for_update)")
-			C.next_update = C.next_update + round(Int, 1e9/C.fps) # Ensures that this won't be called again until at least 1/fps seconds have passed
+			C.next_update = t + round(UInt64, 1e9/C.fps) # Ensures that we won't yield again until at least 1/fps seconds have passed
 			# Note that the drawing task will refine C.next_update once it is clear how long the update took. This is a mere minimal time between updates.
-			try_notify(C.drawing_cond)
-			sleep(0.001) # This ensures a 'long' yield to the drawing task
+			sleep(0.001) # This ensures a 'long' yield to the polling task, and to the drawing task if it has no thread of its own
 		end
 	end
 end
@@ -424,21 +477,6 @@ end
     finally
         unlock(cond)
     end
-end
-
-@inline function try_wait(cond)
-	lock(cond)
-	try
-		wait(cond)
-	catch e 
-		debug("Error during try_wait: $e")
-	finally
-		unlock(cond)
-	end
-end
-
-function create_notify_timer(cond, timeout)
-	return Timer(x->try_notify(cond), timeout)
 end
 
 
@@ -706,7 +744,7 @@ function update!(C::Canvas)
 	isnothing(C.window) && return
 
 	C.last_update = time_ns()
-	C.update_pending = false
+	@atomic C.update_pending = false # Must precede reading the pixels, see request_update
 
 	to_gpu(C) # pushes data to be updated to the GPU
 	redraw(C) # instructs the GPU to redraw
