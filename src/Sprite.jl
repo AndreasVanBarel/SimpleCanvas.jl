@@ -98,4 +98,4 @@ function draw(s::Sprite)
 	glUniform1i(programs.sprite_textureLoc, 0) #NOTE: This 0 corresponds to the GL_TEXTURE0 that is active.
 	glDrawArrays(GL_TRIANGLE_FAN, 0, 6)
 end
-Base.show(s::Sprite,io::IO) = println("Sprite with texture stored on GPU at $(s.texture)")
+Base.show(io::IO, s::Sprite) = print(io, "Sprite with texture stored on GPU at $(s.texture)")
