@@ -3,7 +3,6 @@ A simple canvas for drawing to the screen pixel by pixel. A `Matrix` is wrapped 
 One can read and write from that canvas as if it were any other `Matrix`, but the contents are shown in real time on the screen. 
 This happens partially asynchronously for efficiency reasons.
 One could pass the canvas to any function that takes an `AbstractMatrix` parameter, and see in real time how that function updates the matrix. 
-This could be educational for understanding certain linear algebra algorithms, e.g., in place `qr!` or `lu!`.
 
 <img width="500" height="539" alt="A QR factorization shown in real time on a canvas" src="https://github.com/user-attachments/assets/f9ee36f2-4003-41a9-9020-b5314bd3c881" />
 
@@ -37,8 +36,6 @@ for i = 1:10000
     x,y = rand(1:600-50), rand(1:800-50)
     c[x:x+50, y:y+50] .= 1 .- c[x:x+50, y:y+50]
 end
-
-# close(c) # or manually close the window
 ```
 
 ### QR factorization
