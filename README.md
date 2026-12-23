@@ -1,8 +1,8 @@
 # SimpleCanvas.jl
 A simple canvas for drawing to the screen pixel by pixel. A `Matrix` is wrapped in the custom type `Canvas` that subtypes `AbstractMatrix`. 
 One can read and write from that canvas as if it were any other `Matrix`, but the contents are shown in real time on the screen. 
-This happens partially asynchronously, such that the canvas can still be used somewhat efficiently in calculations.
-One could pass the canvas to any function that takes an `AbstractMatrix` parameter, and, see in real time how that function updates the matrix. 
+This happens partially asynchronously for efficiency reasons.
+One could pass the canvas to any function that takes an `AbstractMatrix` parameter, and see in real time how that function updates the matrix. 
 This could be educational for understanding certain linear algebra algorithms, e.g., in place `qr!` or `lu!`.
 
 Support for MacOSX coming in a future update.
@@ -47,22 +47,22 @@ The keyword arguments `colormap`, `fps` and `show_fps` are also available. See `
 
 ### Custom color map
 
-Change the color map by calling `colormap!(c, cmap)`. The function `cmap` should map a value in `c` (whatever type it may have) to a `Tuple{UInt8, UInt8, UInt8}` representing the red, green and blue channels. E.g.,
+Change the color map by calling `colormap!(c, cmap)`. The function `cmap` should map a value in `c` (whatever type it may have) to a `Tuple{UInt8, UInt8, UInt8}` representing the red, green and blue channels. You can use your own colormap or predefined ones, see `?colormap!` for details.
+
+E.g.,
 
 ```julia
 w, h = 800, 600
 start, stop = -0.2, 1.2
 c = Canvas(ones(h).*LinRange(start, stop, w)') # h×w Canvas{Float64}
-function cmap_blue_to_red(value::Float64)
-    if value < 0.0; r = g = 0.0; b = 1.0;
-    elseif value <= 0.25; r = 0.0; g = 4 * value; b = 1.0; 
-    elseif value <= 0.5; r = 0.0; g = 1.0; b = 1.0 - 4 * (value - 0.25); 
-    elseif value <= 0.75; r = 4 * (value - 0.5); g = 1.0; b = 0.0;
-    elseif value <= 1.0; r = 1.0; g = 1.0 - 4 * (value - 0.75); b = 0.0;
-    else; r = 1.0; g = b = 0.0; end
-    round.(UInt8, 255 .*(r,g,b))
+colormap!(c, colormap_blue_to_red) # predefined colormap
+
+# custom colormap
+function black_to_red(v)
+	v = clamp(v, 0, 1) # prevents errors for values outside of this range
+	return (round(UInt8, 255v), 0, 0)
 end
-colormap!(c, cmap_blue_to_red)
+colormap!(c, black_to_red)
 ```
 
 ### Other options
