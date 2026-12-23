@@ -7,6 +7,7 @@ include("utils.jl")
 
 @testset "Threads: $(Threads.nthreads(:default)) default, $(Threads.nthreads(:interactive)) interactive" begin
 	with_error_log() do
+		@testset "Interface" begin include("interface.jl") end
 		@testset "Constructors" begin include("constructors.jl") end
 		@testset "Colors" begin include("colors.jl") end
 		@testset "Sizes" begin include("sizes.jl") end

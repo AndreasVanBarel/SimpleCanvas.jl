@@ -62,7 +62,7 @@ end
 	wait_for_draw(C)
 	C.m .= rand(60, 80) # Bypasses the canvas, so the changes are not noticed
 	@test C.rgb != expected_rgb(C)
-	map_to_rgb!(C)
+	SC.map_to_rgb!(C)
 	@test C.rgb == expected_rgb(C)
 	close(C)
 end
