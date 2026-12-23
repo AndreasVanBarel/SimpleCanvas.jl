@@ -53,7 +53,6 @@ default_name = "Simple Canvas"
 
 # Developer Settings
 max_time_fraction = 0.5 # Maximum fraction of the time spent on drawing if there is only a single thread
-# Debugging
 const DEBUGGING = false # for performance purposes made constant
 debug(x...) = DEBUGGING && println("DEBUG: ", x...)
 
@@ -99,6 +98,8 @@ mutable struct Canvas{T} <: AbstractMatrix{T}
         finalizer(close, C)
     end
 end
+
+const open_canvases = Canvas[] # Only modified on the main thread
 
 get_width(C::Canvas) = size(C.m)[2]
 get_height(C::Canvas) = size(C.m)[1]
@@ -270,7 +271,6 @@ end
 
 # Canvases that are still open when Julia exits must be closed before GLFW terminates, since the drawing tasks may still be using them.
 # This is guaranteed because exit hooks run in reverse order, and the hook of GLFW.jl was registered earlier. 
-const open_canvases = Canvas[] # Only modified on the main thread
 __init__() = atexit(close_all)
 function close_all()
 	canvases = copy(open_canvases)
@@ -576,14 +576,18 @@ end
 """
 	map_to_rgb!(C::Canvas)
 
-Recalculates the colors of all elements of `C`. This is normally not needed, since the colors of changed elements are recalculated automatically before drawing.
+Recalculates the colors of all elements of `C`. Does not clear `C.changed`, nor does it upload the colors to the GPU. Use `request_update(C)` to let the drawing task do that.
 """
 function map_to_rgb!(C::Canvas)
 	first_error = _set_rgb!(C.rgb, C.m, C.colormap, axes(C.m, 1), axes(C.m, 2))
 	_report_colormap_error(C, first_error)
 end
 
-# Recalculates the colors of all elements that are marked as changed.
+"""
+	map_changed_to_rgb!(C::Canvas)
+
+Recalculates the colors of all elements of `C` that are marked as changed in `C.changed`, and clears these marks. Does not upload the colors to the GPU. Use `request_update(C)` to let the drawing task do that.
+"""
 function map_changed_to_rgb!(C::Canvas)
 	while true
 		colormap = C.colormap
