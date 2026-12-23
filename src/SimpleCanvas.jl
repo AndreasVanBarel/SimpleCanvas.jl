@@ -49,7 +49,6 @@ import .GLPrograms
 default_fps = 60
 default_diagnostic_level = 0
 default_show_fps = true
-default_updates_immediately = true
 default_name = "Simple Canvas"
 
 # Developer Settings
@@ -85,7 +84,6 @@ mutable struct Canvas{T} <: AbstractMatrix{T}
     last_update::UInt64 # last time that update!() was called (time at the start of the call)
 	next_update::UInt64 # earliest next time that a call may yield to the drawing task
 	@atomic update_pending::Bool # whether there is a change to m that is not uploaded to the GPU and thus not reflected on the canvas
-	updates_immediately::Bool
 	fps::Number # target frames per second under load
 	E_Δt_iteration::Float64 # exponential moving average of the time between iterations
 	@atomic framebuffer_size::Tuple{Int,Int} # (width, height) in pixels, kept up to date by the main thread, and is only read by the drawing task. The drawing task cannot read the actual window size directly, since that would require a GLFW call that is only allowed on the main thread. 
@@ -131,7 +129,7 @@ function canvas(m::AbstractMatrix{T}, width::Integer, height::Integer; name::Str
 	cmap = default_colormap(T)
     C = Canvas{T}(m, rgb, cmap, nothing, nothing,
 		nothing, nothing, drawing_cond,
-		0, 0, true, default_updates_immediately, default_fps, 1/default_fps, (width, height),
+		0, 0, true, default_fps, 1/default_fps, (width, height),
 		default_show_fps, default_diagnostic_level, name)
 		
 	# Create a window with an OpenGL context
@@ -254,7 +252,6 @@ end
 Closes the canvas `C`, releasing its resources.
 """
 function close(C::Canvas)
-	C.updates_immediately = false # Prevents unnecessary yields to a drawing task that will close anyway
 	free(C.sprite)
 	isnothing(C.window) && return
     GLFW.SetWindowShouldClose(C.window, true)
@@ -460,14 +457,13 @@ end
 end
 
 @inline function mark_for_update(C::Canvas)
+	isnothing(C.window) && return # The canvas was closed
 	request_update(C)
-	if C.updates_immediately
-		t = time_ns()
-		if t > C.next_update
-			C.next_update = t + round(UInt64, 1e9/C.fps) # Ensures that we won't yield again until at least 1/fps seconds have passed
-			# Note that the drawing task will refine C.next_update once it is clear how long the update took. This is a mere minimal time between updates.
-			sleep(0.001) # This ensures a 'long' yield to the polling task, and to the drawing task if it has no thread of its own
-		end
+	t = time_ns()
+	if t > C.next_update
+		C.next_update = t + round(UInt64, 1e9/C.fps) # Ensures that we won't yield again until at least 1/fps seconds have passed
+		# Note that the drawing task will refine C.next_update once it is clear how long the update took. This is a mere minimal time between updates.
+		sleep(0.001) # This ensures a 'long' yield to the polling task, and to the drawing task if it has no thread of its own
 	end
 end
 
