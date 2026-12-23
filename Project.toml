@@ -1,6 +1,6 @@
 name = "SimpleCanvas"
 uuid = "3503df20-c81f-4d16-a856-8ccf80a9af60"
-version = "0.2.0"
+version = "0.3.0"
 authors = ["Andreas <andreas.vanbarel@gmail.com>"]
 
 [deps]

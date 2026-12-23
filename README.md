@@ -21,7 +21,7 @@ By using the [package manager](https://julialang.github.io/Pkg.jl/v1/getting-sta
 using SimpleCanvas
 
 m = zeros(600,800);
-c = canvas(m); # c can be used as if it were a matrix
+c = Canvas(m); # c can be used as if it were a matrix
 
 # draw random rectangles
 for i = 1:10000
@@ -35,6 +35,16 @@ end
 
 # Features 
 
+### Creating a canvas
+
+```julia
+Canvas(m)                 # shows a copy of the matrix m
+Canvas{Float64}(600, 800) # 600 rows and 800 columns, filled with zeros
+Canvas(m; width=1600, height=1200, name="My canvas") # with a given window size and name
+```
+
+The keyword arguments `colormap`, `fps` and `show_fps` are also available. See `?Canvas` for details.
+
 ### Custom color map
 
 Change the color map by calling `colormap!(c, cmap)`. The function `cmap` should map a value in `c` (whatever type it may have) to a `Tuple{UInt8, UInt8, UInt8}` representing the red, green and blue channels. E.g.,
@@ -42,7 +52,7 @@ Change the color map by calling `colormap!(c, cmap)`. The function `cmap` should
 ```julia
 w, h = 800, 600
 start, stop = -0.2, 1.2
-c = canvas(ones(h).*LinRange(start, stop, w)') # h×w Canvas{Float64}
+c = Canvas(ones(h).*LinRange(start, stop, w)') # h×w Canvas{Float64}
 function cmap_blue_to_red(value::Float64)
     if value < 0.0; r = g = 0.0; b = 1.0;
     elseif value <= 0.25; r = 0.0; g = 4 * value; b = 1.0; 

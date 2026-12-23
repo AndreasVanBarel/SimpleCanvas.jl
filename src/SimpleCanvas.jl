@@ -4,7 +4,8 @@
 A module for drawing to the screen pixel by pixel.
 
 # Exports
-- `canvas(M::Matrix)`: Creates a `Canvas` for the matrix `M`.
+- `Canvas(M::AbstractMatrix)`: Creates a `Canvas` with the contents of the matrix `M`.
+- `Canvas{T}(rows, cols)`: Creates a `Canvas` filled with zeros.
 - `close(C::Canvas)`: Closes `C`, releasing its resources.
 - `colormap!(C::Canvas, colormap::Function)`: Sets the color mapping function.
 - `name!(C::Canvas, name)`: Sets the window name.
@@ -16,14 +17,14 @@ A module for drawing to the screen pixel by pixel.
 # Examples
 ```julia
 using SimpleCanvas
-C = canvas(zeros(600,800)); # C can be used as if it were a Matrix
+C = Canvas(zeros(600,800)); # C can be used as if it were a Matrix
 C[101:200, 201:300] .= 1
 ```
 """
 module SimpleCanvas
 
 export Canvas
-export canvas, close, colormap!, name!, window_size!, window_scale!
+export close, colormap!, name!, window_size!, window_scale!
 export target_fps!, show_fps!, actual_fps
 
 # Exported temporarily for development purposes
@@ -60,9 +61,30 @@ programs = nothing
 
 
 """
-	Canvas{T} <: AbstractMatrix{T}
+	Canvas(M::AbstractMatrix; kwargs...)
+	Canvas{T}(M::AbstractMatrix; kwargs...)
+	Canvas{T}(rows, cols; kwargs...)
 
-A canvas for drawing to the screen pixel by pixel. The canvas is backed by a matrix of type `T` and can be used as if it were a matrix. For constructing a `Canvas`, see `canvas`.
+A canvas for drawing to the screen pixel by pixel. A `Canvas{T}` is an `AbstractMatrix{T}` and can be used as if it were a `Matrix{T}`, while a window shows its contents.
+
+The canvas is initialized with a copy of `M`, converted to element type `T` if specified. If the number of rows and columns is given instead, it is filled with zeros.
+
+# Keyword arguments
+- `width`, `height`: Size of the window. By default, every element of the canvas corresponds to one pixel.
+- `name`: Name of the window.
+- `colormap`: Function that determines the color of each element, see `colormap!`. The default depends on `T`.
+- `fps`: Target frames per second.
+- `show_fps`: Whether to show the frames per second in the window title.
+
+# Examples
+```julia
+using SimpleCanvas
+M = zeros(600, 800);
+C = Canvas(M); # C can be used as if it were a Matrix
+C[101:200, 201:300] .= 1; # Write in C to update the canvas. This does not change M.
+
+C2 = Canvas{Float64}(60, 80; width=800, height=600, name="Enlarged");
+```
 """
 mutable struct Canvas{T} <: AbstractMatrix{T}
 	# Core functionality
@@ -93,8 +115,9 @@ mutable struct Canvas{T} <: AbstractMatrix{T}
 	name::String
 
     # finalizing (releasing memory when canvas becomes inaccessible)
-    function Canvas{T}(args...) where T
-        C = new(args...)
+	# This only sets the fields. To create a working canvas with a window, use the constructors below.
+    global function _new_canvas(::Type{T}, args...) where T
+        C = new{T}(args...)
         finalizer(close, C)
     end
 end
@@ -104,34 +127,15 @@ const open_canvases = Canvas[] # Only modified on the main thread
 get_width(C::Canvas) = size(C.m)[2]
 get_height(C::Canvas) = size(C.m)[1]
 
-# TODO: Create a better construction interface, probably with Canvas type itself as name
-# such that Canvas{T}(w,h) creates a canvas of size w×h
-"""
-	canvas(M::AbstractMatrix; name)
-	canvas(M::AbstractMatrix, width, height; name)
-
-Create a `Canvas{T}` initialized by the contents of `AbstractMatrix{T}` `M`. The contents of `M` are copied and can be discarded afterwards.
-The canvas window will have the same size as `M`, unless `width` and `height` are specified explicitly.
-
-# Examples
-```julia
-using SimpleCanvas
-w,h = 800, 600
-M = zeros(h,w);
-C = canvas(M); # C can be used as if it were a Matrix
-# M is independent of C here. Write in C to update the canvas.
-```
-"""
-function canvas(m::AbstractMatrix{T}, width::Integer, height::Integer; name::String=default_name) where T 
+function Canvas{T}(M::AbstractMatrix; width::Integer=size(M,2), height::Integer=size(M,1), name::AbstractString=default_name, colormap::Function=default_colormap(T), fps::Real=default_fps, show_fps::Bool=default_show_fps) where T 
 	debug("Creating canvas for matrix on thread $(Threads.threadid())")
-	m = collect(m)::Matrix{T} # Ensures that the matrix is copied and stored in a contiguous block of memory
-	rgb = zeros(UInt8, 3, size(m)[1], size(m)[2])
+	m = Matrix{T}(M) # Ensures that the matrix is copied and stored in a contiguous block of memory
+	rgb = zeros(UInt8, 3, size(m)...)
 	drawing_cond = Threads.Condition()
-	cmap = default_colormap(T)
-    C = Canvas{T}(m, fill(false, size(m)), rgb, cmap, nothing, ReentrantLock(), nothing,
+    C = _new_canvas(T, m, fill(false, size(m)), rgb, colormap, nothing, ReentrantLock(), nothing,
 		nothing, nothing, drawing_cond,
-		0, 0, true, default_fps, 1/default_fps, (width, height),
-		default_show_fps, default_diagnostic_level, name)
+		0, 0, true, fps, 1/fps, (width, height),
+		show_fps, default_diagnostic_level, name)
 		
 	# Create a window with an OpenGL context
 	init_glfw()
@@ -156,14 +160,11 @@ function canvas(m::AbstractMatrix{T}, width::Integer, height::Integer; name::Str
     return C
 end
 
-canvas(m::AbstractMatrix{T}) where T = canvas(m, size(m)[2], size(m)[1]; name=default_name)
+Canvas(M::AbstractMatrix{T}; kwargs...) where T = Canvas{T}(M; kwargs...)
+Canvas{T}(rows::Integer, cols::Integer; kwargs...) where T = Canvas{T}(zeros(T, rows, cols); kwargs...)
 
-"""
-	canvas(T::Type, width, height; name)
-
-Equivalent to `canvas(zeros(T,height,width), width, height; name=name)`.
-"""
-canvas(T::Type, w::Integer, h::Integer; name::String=default_name) = canvas(zeros(T,h,w), w, h; name=name)
+# The default deepcopy bypasses the constructors. It would create a second Canvas for the same window, without a finalizer.
+Base.deepcopy_internal(C::Canvas, ::IdDict) = error("deepcopy of a Canvas is not supported. Use copy(C) to obtain a Matrix with the same contents as a Canvas C, or Canvas(C) for a new Canvas.")
 
 
 ###################
@@ -736,7 +737,7 @@ Sets the color mapping function. `colormap` must map an element of type `T` to a
 # Examples
 ```julia
 using SimpleCanvas
-C = canvas(Float64, 800, 600);
+C = Canvas{Float64}(600, 800);
 colormap!(C, v::Float64 -> v==0.0 ? (0,0,0) : (255,255,255))
 ```
 """
