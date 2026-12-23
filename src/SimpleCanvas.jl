@@ -786,6 +786,7 @@ function to_gpu(tex::Array{UInt8,3}, textureP)
     width, height = size(tex)[2:3]
 
 	glBindTexture(GL_TEXTURE_2D, textureP[1])
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1) # The columns of tex follow each other without padding. By default, OpenGL assumes that each starts at a multiple of 4 bytes.
 	if isrgba #rgba
 		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex)
 	else #rgb
