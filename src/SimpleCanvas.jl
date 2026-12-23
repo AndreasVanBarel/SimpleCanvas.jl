@@ -3,16 +3,19 @@
 
 A module for drawing to the screen pixel by pixel.
 
-# Exports
+# Creating and closing
 - `Canvas(M::AbstractMatrix)`: Creates a `Canvas` with the contents of the matrix `M`.
 - `Canvas{T}(rows, cols)`: Creates a `Canvas` filled with zeros.
 - `close(C::Canvas)`: Closes `C`, releasing its resources.
-- `colormap!(C::Canvas, colormap::Function)`: Sets the color mapping function.
+
+# Options
+- `colormap!(C::Canvas, colormap::Function)`: Sets the color mapping function. See `?colormap!` for a list of predefined colormaps and how to define your own.
 - `name!(C::Canvas, name)`: Sets the window name.
 - `window_size!(C::Canvas, width, height)`: Sets the window size.
 - `window_scale!(C::Canvas, scale)`: Scales the window.
 - `target_fps!(C::Canvas, fps)`: Sets the target frames per second.
-- `actual_fps(C::Canvas): Returns the actual frames per second.
+- `show_fps!(C::Canvas, show)`: Sets whether the frames per second are shown in the window title.
+- `actual_fps(C::Canvas)`: Returns the actual frames per second.
 
 # Examples
 ```julia
@@ -24,13 +27,10 @@ C[101:200, 201:300] .= 1
 module SimpleCanvas
 
 export Canvas
-export close, colormap!, name!, window_size!, window_scale!
+export colormap!, name!, window_size!, window_scale!
 export target_fps!, show_fps!, actual_fps
-
-# Exported temporarily for development purposes
-export to_gpu, map_to_rgb!, diagnostic_level!
-export colormap_grayscale, colormap_spy, colormap_identity, colormap_rgb
-export colormap_wheel, colormap_blue_to_red
+export colormap_grayscale, colormap_wheel, colormap_blue_to_red
+export colormap_rgb, colormap_identity, colormap_spy
 
 using GLFW
 using ModernGL
@@ -668,6 +668,11 @@ function _set_rgb!(rgb, m, colormap::F, rows, cols) where F <: Function
 	return first_error
 end
 
+"""
+	colormap_grayscale(v)
+
+Colormap from black (0) to white (1), or from 0 to 255 if `v` is an integer. Values outside of this range are truncated. This is the default for real numbers and for `UInt8`.
+"""
 function colormap_grayscale(v)
 	v < 0 && (v = 0.0) # truncation
 	v > 1 && (v = 1.0) # truncation
@@ -680,12 +685,18 @@ function colormap_grayscale(v::Integer)
 	return UInt8.((v,v,v))
 end
 
+"""
+	colormap_identity(v::NTuple{3, UInt8})
+
+Colormap for elements that already are a tuple of red, green and blue values. This is the default for `NTuple{3, UInt8}`.
+"""
 colormap_identity(v::NTuple{3, UInt8}) = return v
 
-# Interprets an unsigned integer as an RGB value
-# For UInt32 the format is 0x00RRGGBB
-# For longer UInts, the format is 0x...RRGGBB
-# For UInt8, 0xBB, UInt16, 0xGGBB
+"""
+	colormap_rgb(v::Unsigned)
+
+Colormap that interprets an unsigned integer as a color in the format `0xRRGGBB`, e.g., `0x00FF0000` is red for a `UInt32`. This is the default for unsigned integers, except for `UInt8`.
+"""
 function colormap_rgb(v::Unsigned)
 	b = UInt8(v & 0xFF)
 	g = UInt8((v >> 8) & 0xFF)
@@ -693,11 +704,19 @@ function colormap_rgb(v::Unsigned)
 	return (r,g,b)
 end
 
-# Very general colormap
+"""
+	colormap_spy(v)
+
+Colormap that shows zeros and `nothing` in black, and all other values in white. This is the default for elements that are not real numbers or colors.
+"""
 colormap_spy(v) = isnothing(v) ? UInt8.((0,0,0)) : UInt8.((255,255,255))
 colormap_spy(v::Number) = iszero(v) ? UInt8.((0,0,0)) : UInt8.((255,255,255))
 
-# colorwheel colormap
+"""
+	colormap_wheel(value::Real)
+
+Colormap that goes around the color wheel for values from 0 to 1: blue, cyan, green, yellow, red, magenta, and back to blue. Values below 0 are black and those larger than or equal to 1 are white.
+"""
 function colormap_wheel(value::Real)
     if value < 0.0; r = g = b = 0.0;
     elseif value <= 1/6; r = 0.0; g = 6value; b = 1.0; 
@@ -710,7 +729,11 @@ function colormap_wheel(value::Real)
     round.(UInt8, 255 .*(r,g,b))
 end
 
-# blue to red colormap
+"""
+	colormap_blue_to_red(value::Real)
+
+Colormap from blue (0) to red (1), via cyan, green and yellow. Values outside of this range are truncated to blue or red.
+"""
 function colormap_blue_to_red(value::Real)
     if value < 0.0; r = g = 0.0; b = 1.0;
     elseif value <= 0.25; r = 0.0; g = 4 * value; b = 1.0; 
@@ -732,13 +755,39 @@ default_colormap(::Type{NTuple{3,UInt8}}) = colormap_identity
 """
 	colormap!(C::Canvas{T}, colormap::Function)
 
-Sets the color mapping function. `colormap` must map an element of type `T` to a `Tuple{UInt8, UInt8, UInt8}` representing the RGB values of the corresponding pixel on the canvas. `colormap` may also return values that can be converted to `Tuple{UInt8, UInt8, UInt8}` using UInt8.(), e.g., `(255,0,0)`.
+Sets the color mapping function. `colormap` maps an element of type `T` to a `Tuple{UInt8, UInt8, UInt8}` representing RGB values. `colormap` may also return values that can be converted to `Tuple{UInt8, UInt8, UInt8}` using UInt8.(), e.g., `(255,0,0)`. You can define and pass your own colormap function, or use one of the predefined colormaps below. 
+	
+# Predefined colormaps
+For real numbers:
+- `colormap_grayscale`: From black (0) to white (1). For integers, from black (0) to white (255). Default for real numbers and `UInt8`.
+- `colormap_blue_to_red`: From blue (0) to red (1), via cyan, green and yellow.
+- `colormap_wheel`: Around the color wheel, starting (0) and ending (1) at blue.
+
+For elements that are colors themselves:
+- `colormap_rgb`: Unsigned integers in the format `0xRRGGBB`. Default for unsigned integers other than `UInt8`.
+- `colormap_identity`: Default for `NTuple{3, UInt8}`.
+
+For any type:
+- `colormap_spy`: Black for zeros and `nothing`, white for all other values. Default for all types not covered by the colormaps above.
+
+# Notes
+If the colormap fails for some elements, e.g., because a value is larger than 255, an error is displayed and these elements keep their previous color.
+
+The colormap is only called for elements that have changed. If its result also depends on something else, such as a global variable, call `colormap!` again to recolor all elements. Note that the colormap may be called from another thread.
 
 # Examples
 ```julia
 using SimpleCanvas
-C = Canvas{Float64}(600, 800);
-colormap!(C, v::Float64 -> v==0.0 ? (0,0,0) : (255,255,255))
+C = Canvas(rand(600, 800));
+colormap!(C, colormap_blue_to_red) # predefined colormap
+
+colormap!(C, v -> v < 0.5 ? (0,0,0) : (255,255,255)) # black and white
+
+function black_to_red(v)
+	v = clamp(v, 0, 1) # prevents errors for values outside of this range
+	return (round(UInt8, 255v), 0, 0)
+end
+colormap!(C, black_to_red)
 ```
 """
 function colormap!(C::Canvas, colormap::Function)
