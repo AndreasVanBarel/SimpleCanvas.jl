@@ -39,6 +39,11 @@ end
 	C[1,2] = (0x09, 0x08, 0x07)
 	@test has_correct_colors(C, colormap_identity)
 	close(C)
+
+	C = Canvas([true false; false true]; width=400, height=300)
+	@test C.rgb[:, 1, 1] == [255, 255, 255]
+	@test C.rgb[:, 1, 2] == [0, 0, 0]
+	close(C)
 end
 
 @testset "Changing the colormap" begin

@@ -52,6 +52,7 @@ end
 	@test_throws MethodError Canvas(rand(3))
 	@test_throws MethodError Canvas(M, 300, 200)
 	@test_throws MethodError Canvas(M; unknown=1)
+	@test_throws ArgumentError Canvas(M; fps=0)
 end
 
 @testset "Copying" begin

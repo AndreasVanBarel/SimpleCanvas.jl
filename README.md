@@ -5,15 +5,17 @@ This happens partially asynchronously for efficiency reasons.
 One could pass the canvas to any function that takes an `AbstractMatrix` parameter, and see in real time how that function updates the matrix. 
 This could be educational for understanding certain linear algebra algorithms, e.g., in place `qr!` or `lu!`.
 
-Support for MacOSX coming in a future update.
+SimpleCanvas is developed and tested on Windows. Linux should work, but has not been tested yet. macOS is not officially supported yet.
 
 ## Installation
 
-By using the [package manager](https://julialang.github.io/Pkg.jl/v1/getting-started/):
+By using the [package manager](https://pkgdocs.julialang.org/v1/getting-started/):
 
 ```julia
-] add https://github.com/AndreasVanBarel/SimpleCanvas.jl.git
+] add SimpleCanvas
 ```
+
+Requires Julia 1.10 or later, and a graphics driver that supports OpenGL 3.3.
 
 # Example
 

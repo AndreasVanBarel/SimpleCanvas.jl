@@ -25,3 +25,19 @@ end
 	@test colormap_identity((0x01, 0x02, 0x03)) == (1,2,3)
 	@test colormap_spy.((0, 0.0, nothing, 3, "text")) == (black, black, black, white, white)
 end
+
+@testset "Options" begin
+	C = Canvas(rand(150, 200); width=400, height=300)
+	name!(C, SubString("A name", 3))
+	@test C.name == "name"
+	window_size!(C, Int32(500), Int32(350))
+	@test wait_for(() -> (@atomic C.framebuffer_size) == (500, 350))
+	for fps in (0, -1, NaN)
+		@test_throws ArgumentError target_fps!(C, fps)
+	end
+
+	close(C)
+	@test_throws ErrorException name!(C, "name")
+	@test_throws ErrorException window_size!(C, 400, 300)
+	@test_throws ErrorException window_scale!(C, 2)
+end
