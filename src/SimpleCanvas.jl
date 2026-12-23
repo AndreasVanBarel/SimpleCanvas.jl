@@ -53,7 +53,7 @@ default_updates_immediately = true
 default_name = "Simple Canvas"
 
 # Developer Settings
-max_time_fraction = 0.99
+max_time_fraction = 0.5 # Maximum fraction of the time spent on drawing if there is only a single thread
 const rgb_immediately = true # for performance purposes made constant
 # note that setting this to false requires the use of a colormap that is defined before the canvas is created
 # Debugging
@@ -278,15 +278,8 @@ end
 # General functions on Canvas #
 ###############################
 
-function show(io::IO, C::Canvas) 
-    println(io, "$(typeof(C)) named '$(C.name)'")
-    # show(io, C.m)
-end
-
-function show(io::IO, mime::MIME"text/plain", C::Canvas)
-    println(io, "$(typeof(C)) named '$(C.name)'")
-    # show(io, mime, C.m)
-end
+show(io::IO, C::Canvas) = print(io, "$(typeof(C)) named '$(C.name)'")
+show(io::IO, ::MIME"text/plain", C::Canvas) = show(io, C) # Used in the REPL. To display all matrix elements instead, use C.m. 
 
 """
 	actual_fps(C::Canvas)
@@ -294,11 +287,10 @@ end
 Returns the actual frames per second of `C`, rounded to the nearest `Int`. Note that `C` does not update when it isn't drawn to, so the actual frames per second will be lower than the target frames per second, and tends to `0` when `C` is idle.
 """
 function actual_fps(C::Canvas)
-	(time_ns() - C.last_update) < 5e9/C.fps || return 0
+	last_update = C.last_update 
+	(time_ns() - last_update) < 5e9/C.fps || return 0 # idle for more than 5 frames
 	E_Δt = C.E_Δt_iteration
 	return round(Int, E_Δt == 0 ? C.fps : 1/E_Δt)
-	# Δupdate = C.next_update - C.last_update
-	# return round(Int, Δupdate == 0 ? C.fps : 1e9/Δupdate)
 end
 
 
@@ -370,34 +362,46 @@ function spawn_drawing_task(C::Canvas)
 	end
 end
 
+# Whether the drawing task can run in parallel with the main thread, see spawn_drawing_task
+drawing_task_has_own_thread() = Threads.nthreads(:default) + Threads.nthreads(:interactive) > 1
+
 function drawing_task(C::Canvas)
 	debug("started drawing task for $(C.name) on thread $(Threads.threadid())")
 
 	α = 0.9 # Exponential moving average coefficient for Δt_iteration
-	t_last_iteration = time_ns()
-	t_next = time_ns() # earliest time at which the next update may start
+	t_draw_last = time_ns()
+	t_draw_next_min = t_draw_last # earliest time at which the next update may start
 
 	try
 		while true
-			was_idle = wait_for_update(C)
+			was_idle = wait_for_update(C) # Blocks until an update is pending or the window is closed. Returns whether it had to wait (for more meaningful fps calculation purposes, see below)
 			isnothing(C.window) && break
-			wait_until(t_next)
+			wait_until(t_draw_next_min) # Blocks until the earliest next update time is reached. This ensures that the target fps is not exceeded, even if the updates come faster than the target fps. This is the case under constant writing for example. 
 			isnothing(C.window) && break
 
-			t_start_update_draw = time_ns()
-			Δt_iteration = 1e-9(t_start_update_draw - t_last_iteration)
-			was_idle && (Δt_iteration = min(Δt_iteration, 1/C.fps)) # Time spent idle does not count
+			t_draw = time_ns()
+			Δt_iteration = 1e-9(t_draw - t_draw_last)
+			if was_idle
+				# If we had to wait for updates, we assume that the caller was busy doing other things. We could've redrawn the same canvas again, but that would be wasteful. Instead, we pretend we did, by setting Δt_iteration to the target time between iterations. This ensures that the exponential moving average of the fps is not affected by the caller's workload.
+				Δt_iteration = min(Δt_iteration, 1/C.fps)
+			end
 			C.E_Δt_iteration = α*C.E_Δt_iteration + (1-α)*Δt_iteration
-			t_last_iteration = t_start_update_draw
+			t_draw_last = t_draw
 
 			update_draw!(C)
-			Δt_update_draw = time_ns() - t_start_update_draw
-			debug("Drawing task for $(C.name): update_draw! in $(1e-9Δt_update_draw)s ($(round(Int,1e9/Δt_update_draw)) fps equivalent)")
+			Δt_draw = time_ns() - t_draw
+			debug("Drawing task for $(C.name): update_draw! in $(1e-9Δt_draw)s ($(round(Int,1e9/Δt_draw)) fps equivalent)")
 
-			# In case the update took a long time, we provide the caller with some additional time to do his business. We make it so that at most max_time_fraction of the time goes to the canvas update. The target fps will then not be reached.
-			Δnext_update = round(UInt64, max(1e9/C.fps, Δt_update_draw/max_time_fraction))
-			t_next = t_start_update_draw + Δnext_update
-			C.next_update = t_next
+			if !drawing_task_has_own_thread()
+				# Drawing takes time away from the caller, so limit it to a fraction of the total time. 
+				Δnext_update = max(1e9/C.fps, Δt_draw/max_time_fraction)
+			else
+				# Drawing has its own thread, so it can take as long as it wants. The caller will be able to update the canvas at the target fps.
+				Δnext_update = 1e9/C.fps
+			end
+			t_draw_next_min = t_draw + round(UInt64, Δnext_update)
+			C.next_update = t_draw_next_min
+			yield() # in case both waits immediately return (i.e., draws take longer than a frame), such that any other task has a chance to run on this thread.
 		end
 	catch e 
 		isnothing(C.window) || @error("Drawing task for $(C.name) closed by error:\n$e")
@@ -423,18 +427,17 @@ end
 # Blocks the calling task until time_ns() reaches t.
 # Note: sleep and Timer rely on Julia's event loop, which may only run when the main thread yields. While the main thread is busy computing they would not return. We therefore let the thread itself sleep, in short steps such that other tasks and the garbage collector are not held up.
 function wait_until(t::UInt64)
-	single_thread = Threads.nthreads(:default) + Threads.nthreads(:interactive) == 1
 	while (now = time_ns()) < t
-		if single_thread
-			sleep(max(1e-9(t - now), 0.001))
-		else
+		if drawing_task_has_own_thread()
 			Libc.systemsleep(min(1e-9(t - now), 0.001))
 			yield()
+		else
+			sleep(max(1e-9(t - now), 0.001))
 		end
 	end
 end
 
-# Uploads the matrix to the GPU and redraws. May be called from any thread, so this can't use GLFW functions that are restricted to the main thread.
+# Uploads the matrix to the GPU and redraws. May be called from any thread; it doesn't use GLFW functions that are restricted to the main thread.
 function update_draw!(C::Canvas)
 	GLFW.MakeContextCurrent(C.window)
 	C.diagnostic_level >= 1 && println("Canvas '$(C.name)': upload to GPU & redraw")
