@@ -127,7 +127,7 @@ function canvas(m::AbstractMatrix{T}, width::Integer, height::Integer; name::Str
 	rgb = zeros(UInt8, 3, size(m)[1], size(m)[2])
 	drawing_cond = Threads.Condition()
 	cmap = default_colormap(T)
-    C = Canvas{T}(m, fill(true, size(m)), rgb, cmap, nothing, ReentrantLock(), nothing,
+    C = Canvas{T}(m, fill(false, size(m)), rgb, cmap, nothing, ReentrantLock(), nothing,
 		nothing, nothing, drawing_cond,
 		0, 0, true, default_fps, 1/default_fps, (width, height),
 		default_show_fps, default_diagnostic_level, name)
@@ -141,7 +141,7 @@ function canvas(m::AbstractMatrix{T}, width::Integer, height::Integer; name::Str
 	@atomic C.framebuffer_size = (framebuffer_size.width, framebuffer_size.height)
 	configure_context(C)
 
-	map_changed_to_rgb!(C) # Initializes C.rgb, since all elements are initially marked as changed
+	map_to_rgb!(C) # Initializes C.rgb
 	C.sprite = Sprite(C.rgb) 
 	detach_context() # Detach the OpenGL context from this thread
 	
@@ -579,7 +579,8 @@ end
 Recalculates the colors of all elements of `C`. This is normally not needed, since the colors of changed elements are recalculated automatically before drawing.
 """
 function map_to_rgb!(C::Canvas)
-	_set_rgb!(C.rgb, C.m, C.colormap, axes(C.m, 1), axes(C.m, 2))
+	first_error = _set_rgb!(C.rgb, C.m, C.colormap, axes(C.m, 1), axes(C.m, 2))
+	_report_colormap_error(C, first_error)
 end
 
 # Recalculates the colors of all elements that are marked as changed.
@@ -595,7 +596,7 @@ end
 
 # NOTE: The colormap is passed as an explicit argument such that the Julia compiler would specialize on it! This is very important for performance.
 function _map_changed_to_rgb!(C::Canvas, colormap::F) where F <: Function
-	colormap_failed = false # whether an error was already reported during this call
+	first_error = nothing
 	change_list = Vector{Int}(undef, size(C.m, 1)) # list of changed indices in the current column
 	for j in axes(C.m, 2) # Iterate over columns, since the matrix is stored column-wise
 		n = 0
@@ -611,22 +612,16 @@ function _map_changed_to_rgb!(C::Canvas, colormap::F) where F <: Function
 		end
 		n == 0 && continue # No changed elements in this column
 		Threads.atomic_fence() # The marks must be cleared before reading the elements. Otherwise, a simultaneous change could be missed.
-		change_list_first_n = view(change_list, 1:n)
-		try
-			_set_rgb!(C.rgb, C.m, colormap, change_list_first_n, j)
-		catch
-			# Color the elements one by one, such that only those for which the colormap fails are skipped (and thus keep their old color).
-			for i in change_list_first_n
-				try
-					_set_rgb!(C.rgb, C.m, colormap, i, j)
-				catch e
-					colormap_failed && continue # Report only the first error, not one for every element
-					colormap_failed = true
-					@error("Error during colormapping for $(C.name), first one at element ($i,$j). Such elements keep their old color. Use `colormap!` to set a working colormap:\n$e")
-				end
-			end
-		end
+		column_error = _set_rgb!(C.rgb, C.m, colormap, view(change_list, 1:n), j)
+		isnothing(first_error) && (first_error = column_error)
 	end
+	_report_colormap_error(C, first_error)
+end
+
+# Reports an error as returned by _set_rgb!. Does nothing if supplied with nothing, i.e., if there were no errors.
+_report_colormap_error(C::Canvas, ::Nothing) = nothing
+function _report_colormap_error(C::Canvas, (i, j, e)::Tuple)
+	@error("Error during colormapping for $(C.name), first one at element ($i,$j). Such elements keep their old color. Use `colormap!` to set a working colormap:\n$e")
 end
 
 # Recalculates the color of element (i,j). @inline makes this considerably faster for simple colormaps.
@@ -639,11 +634,27 @@ end
 	end
 end
 
-# Recalculates the colors of all elements in the given rows and columns
+# Recalculates the colors of all elements in the given rows and columns. Elements for which the colormap fails keep their old color.
+# Returns the first error as a tuple (i, j, error), or nothing if there were no errors.
 function _set_rgb!(rgb, m, colormap::F, rows, cols) where F <: Function
-	for j in cols, i in rows
-		_set_rgb!(rgb, m, colormap, i, j)
+	first_error = nothing
+	for j in cols
+		try # A try block for each element would be slow
+			for i in rows
+				_set_rgb!(rgb, m, colormap, i, j)
+			end
+		catch
+			# Redo this column with a try block for each element, such that only the failing elements are skipped.
+			for i in rows
+				try
+					_set_rgb!(rgb, m, colormap, i, j)
+				catch e
+					isnothing(first_error) && (first_error = (i, j, e))
+				end
+			end
+		end
 	end
+	return first_error
 end
 
 function colormap_grayscale(v)
