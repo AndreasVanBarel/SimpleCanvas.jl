@@ -296,7 +296,7 @@ end
 # General functions on Canvas #
 ###############################
 
-show(io::IO, C::Canvas) = print(io, "$(typeof(C)) named '$(C.name)'")
+show(io::IO, C::Canvas) = print(io, "$(typeof(C)) named '$(C.name)'", isnothing(C.window) ? " (closed)" : "")
 show(io::IO, ::MIME"text/plain", C::Canvas) = show(io, C) # Used in the REPL. To display all matrix elements instead, use C.m. 
 
 """
