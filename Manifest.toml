@@ -2,7 +2,7 @@
 
 julia_version = "1.12.4"
 manifest_format = "2.0"
-project_hash = "3524e8c78bb65285fed54b231af12788fbb1e7c2"
+project_hash = "25e9c6c720209f72c0524888099ff1d76a412060"
 
 [[deps.ArgTools]]
 uuid = "0dad84c5-d112-42e6-8d28-ef12dabb789f"
@@ -85,10 +85,9 @@ version = "1.0.19+0"
 
 [[deps.GLFW]]
 deps = ["GLFW_jll"]
-git-tree-sha1 = "35dbc482f0967d8dceaa7ce007d16f9064072166"
-pinned = true
+git-tree-sha1 = "26183d6bd92658e493a6c008776af936dbce803e"
 uuid = "f7f18e0c-5ee9-5ccd-a5bf-e8befd85ed98"
-version = "3.4.1"
+version = "4.0.1"
 
 [[deps.GLFW_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl", "Libglvnd_jll", "Xorg_libXcursor_jll", "Xorg_libXi_jll", "Xorg_libXinerama_jll", "Xorg_libXrandr_jll", "libdecor_jll", "xkbcommon_jll"]
@@ -292,7 +291,7 @@ version = "0.7.0"
 deps = ["GLFW", "LinearAlgebra", "ModernGL"]
 path = "."
 uuid = "3503df20-c81f-4d16-a856-8ccf80a9af60"
-version = "0.1.3"
+version = "0.2.0"
 
 [[deps.StyledStrings]]
 uuid = "f489334b-da3d-4c2e-b8f0-e476e12c162b"

@@ -66,6 +66,7 @@ Given a `Canvas c`:
 
 # Notes
 
+- For the best performance, use at least two threads, e.g., by starting Julia with `julia -t 2`. The canvas is then drawn in parallel with your code. With a single thread, writing to the canvas is slower, and the canvas is not updated while your code computes without writing to it. Julia 1.12 and later use two threads by default, older versions only one.
 - Do not edit the fields of a `Canvas` directly. E.g., use `colormap!` instead of editing `c.colormap`.
 - Support for multiple simultaneous canvases is experimental.
 
