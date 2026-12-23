@@ -5,7 +5,7 @@ This happens partially asynchronously for efficiency reasons.
 One could pass the canvas to any function that takes an `AbstractMatrix` parameter, and see in real time how that function updates the matrix. 
 This could be educational for understanding certain linear algebra algorithms, e.g., in place `qr!` or `lu!`.
 
-SimpleCanvas is developed and tested on Windows. Linux should work, but has not been tested yet. macOS is not officially supported yet.
+SimpleCanvas was developed and tested on Windows. The test suite also passes on Linux, using a virtual display and software rendering. macOS is not officially supported yet.
 
 ## Installation
 
