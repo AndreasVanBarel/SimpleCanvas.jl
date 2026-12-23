@@ -53,8 +53,6 @@ default_name = "Simple Canvas"
 
 # Developer Settings
 max_time_fraction = 0.5 # Maximum fraction of the time spent on drawing if there is only a single thread
-const rgb_immediately = true # for performance purposes made constant
-# note that setting this to false requires the use of a colormap that is defined before the canvas is created
 # Debugging
 const DEBUGGING = false # for performance purposes made constant
 debug(x...) = DEBUGGING && println("DEBUG: ", x...)
@@ -70,7 +68,8 @@ A canvas for drawing to the screen pixel by pixel. The canvas is backed by a mat
 mutable struct Canvas{T} <: AbstractMatrix{T}
 	# Core functionality
     m::Matrix{T}
-	rgb::Array{UInt8, 3} # RGB matrix
+	changed::Matrix{Bool} # which elements of m changed since their color in rgb was last calculated
+	rgb::Array{UInt8, 3} # RGB matrix, calculated from m by the drawing task
 	colormap::Function # T -> UInt8[3] 
     window # nothing once the canvas is closed
 	window_lock::ReentrantLock # held while drawing and while destroying the window, such that these never overlap
@@ -125,10 +124,10 @@ C = canvas(M); # C can be used as if it were a Matrix
 function canvas(m::AbstractMatrix{T}, width::Integer, height::Integer; name::String=default_name) where T 
 	debug("Creating canvas for matrix on thread $(Threads.threadid())")
 	m = collect(m)::Matrix{T} # Ensures that the matrix is copied and stored in a contiguous block of memory
-	rgb = Array{UInt8, 3}(undef, 3, size(m)[1], size(m)[2])
+	rgb = zeros(UInt8, 3, size(m)[1], size(m)[2])
 	drawing_cond = Threads.Condition()
 	cmap = default_colormap(T)
-    C = Canvas{T}(m, rgb, cmap, nothing, ReentrantLock(), nothing,
+    C = Canvas{T}(m, fill(true, size(m)), rgb, cmap, nothing, ReentrantLock(), nothing,
 		nothing, nothing, drawing_cond,
 		0, 0, true, default_fps, 1/default_fps, (width, height),
 		default_show_fps, default_diagnostic_level, name)
@@ -142,7 +141,7 @@ function canvas(m::AbstractMatrix{T}, width::Integer, height::Integer; name::Str
 	@atomic C.framebuffer_size = (framebuffer_size.width, framebuffer_size.height)
 	configure_context(C)
 
-	map_to_rgb!(C) # Initializes C.rgb
+	map_changed_to_rgb!(C) # Initializes C.rgb, since all elements are initially marked as changed
 	C.sprite = Sprite(C.rgb) 
 	detach_context() # Detach the OpenGL context from this thread
 	
@@ -574,32 +573,77 @@ end
 ## Colormapping ##
 ##################
 
-# Broadcast colormap on matrix
-function map_to_rgb!(C::Canvas{T}, colormap::Function=C.colormap) where T
-	# NOTE: The colormap is passed as an explicit argument such that the Julia compiler would specialize on it! This is very important for performance.
-	try 
-		for i in CartesianIndices(C.m)
-			v = C.m[i]
-			color = UInt8.(colormap(v))
-			C.rgb[1,i] = color[1]
-			C.rgb[2,i] = color[2]
-			C.rgb[3,i] = color[3]
-		end
-	catch e
-		@error("Error during colormapping for $(C.name). Use `colormap!` to set a working colormap:\n$e")
-	end
+"""
+	map_to_rgb!(C::Canvas)
 
-	# This throws an error on the GPU for unknown reasons
-	# # ptr_m = pointer(C.m)
-	# Threads.@threads for i in CartesianIndices(C.m)
-	# 	v = C.m[i]
-	# 	# lin_index = LinearIndices(C.m)[i]
-	# 	# v = unsafe_load(ptr_m, lin_index)
-	# 	color = colormap(v)::NTuple{3,UInt8}
-	# 	C.rgb[1,i] = color[1]
-	# 	C.rgb[2,i] = color[2]
-	# 	C.rgb[3,i] = color[3]
-	# end
+Recalculates the colors of all elements of `C`. This is normally not needed, since the colors of changed elements are recalculated automatically before drawing.
+"""
+function map_to_rgb!(C::Canvas)
+	_set_rgb!(C.rgb, C.m, C.colormap, axes(C.m, 1), axes(C.m, 2))
+end
+
+# Recalculates the colors of all elements that are marked as changed.
+function map_changed_to_rgb!(C::Canvas)
+	while true
+		colormap = C.colormap
+		# The drawing task only knows functions that were defined before it started. invokelatest makes newer colormaps work too.
+		Base.invokelatest(_map_changed_to_rgb!, C, colormap)
+		C.colormap === colormap && return
+		fill!(C.changed, true) # The colormap was replaced in the meantime, so some elements may have the wrong color
+	end
+end
+
+# NOTE: The colormap is passed as an explicit argument such that the Julia compiler would specialize on it! This is very important for performance.
+function _map_changed_to_rgb!(C::Canvas, colormap::F) where F <: Function
+	colormap_failed = false # whether an error was already reported during this call
+	change_list = Vector{Int}(undef, size(C.m, 1)) # list of changed indices in the current column
+	for j in axes(C.m, 2) # Iterate over columns, since the matrix is stored column-wise
+		n = 0
+		for first_row in 1:64:size(C.m, 1)
+			block = first_row:min(first_row + 63, size(C.m, 1))
+			reduce(|, @inbounds view(C.changed, block, j)) || continue # Skips unchanged blocks. This is much faster than checking the elements one by one.
+			@inbounds for i in block
+				if C.changed[i,j]
+					C.changed[i,j] = false
+					change_list[n += 1] = i
+				end
+			end
+		end
+		n == 0 && continue # No changed elements in this column
+		Threads.atomic_fence() # The marks must be cleared before reading the elements. Otherwise, a simultaneous change could be missed.
+		change_list_first_n = view(change_list, 1:n)
+		try
+			_set_rgb!(C.rgb, C.m, colormap, change_list_first_n, j)
+		catch
+			# Color the elements one by one, such that only those for which the colormap fails are skipped (and thus keep their old color).
+			for i in change_list_first_n
+				try
+					_set_rgb!(C.rgb, C.m, colormap, i, j)
+				catch e
+					colormap_failed && continue # Report only the first error, not one for every element
+					colormap_failed = true
+					@error("Error during colormapping for $(C.name), first one at element ($i,$j). Such elements keep their old color. Use `colormap!` to set a working colormap:\n$e")
+				end
+			end
+		end
+	end
+end
+
+# Recalculates the color of element (i,j). @inline makes this considerably faster for simple colormaps.
+@inline function _set_rgb!(rgb, m, colormap::F, i::Integer, j::Integer) where F <: Function
+	@inbounds begin
+		color = UInt8.(colormap(m[i,j])) # should be a tuple of 3 elements
+		rgb[1,i,j] = color[1]
+		rgb[2,i,j] = color[2]
+		rgb[3,i,j] = color[3]
+	end
+end
+
+# Recalculates the colors of all elements in the given rows and columns
+function _set_rgb!(rgb, m, colormap::F, rows, cols) where F <: Function
+	for j in cols, i in rows
+		_set_rgb!(rgb, m, colormap, i, j)
+	end
 end
 
 function colormap_grayscale(v)
@@ -677,7 +721,7 @@ colormap!(C, v::Float64 -> v==0.0 ? (0,0,0) : (255,255,255))
 """
 function colormap!(C::Canvas, colormap::Function)
 	C.colormap = colormap
-	rgb_immediately && map_to_rgb!(C)
+	fill!(C.changed, true) # The drawing task will recalculate all colors
 	mark_for_update(C)
 end
 
@@ -689,52 +733,23 @@ end
 size(C::Canvas)	= size(C.m)
 getindex(C::Canvas, args...) = getindex(C.m, args...)
 
+# Writes only mark which elements changed. The drawing task calculates their colors, see map_changed_to_rgb!.
+# Note: C.changed is a Matrix{Bool} and not a BitMatrix, since elements of the latter share memory and can't be modified safely by multiple threads.
+
 # Single element V
 function setindex!(C::Canvas, V, I...)
     C.m[I...] = V # set matrix itself
-	if rgb_immediately
-		i,j = Tuple(CartesianIndices(C.m)[I...])
-		_set_rgb!(C, C.colormap, V, i, j)
-	end
+	C.changed[I...] = true
 	mark_for_update(C)
 	return V # for seamless consistency with Base.setindex!
-end
-
-function _set_rgb!(C::Canvas{T}, colormap, V, i, j) where T
-	V = V isa T ? V : convert(T, V)
-	rgb = C.rgb
-    color_V = UInt8.(colormap(V)) # should be a tuple of 3 elements
-    rgb[1,i,j] = color_V[1]
-    rgb[2,i,j] = color_V[2]
-    rgb[3,i,j] = color_V[3]
-    # rgb[1:3, cart_indices] .= UInt8.(colormap(V))
 end
 
 # Array V
 function setindex!(C::Canvas, V::AbstractArray, I...)
     C.m[I...] = V # set matrix itself
-	if rgb_immediately
-		cart_indices = _efficient_cart_indices(C.m, I...) # this is an array of CartesianIndex
-		_set_rgb!(C, C.colormap, V, cart_indices)
-    end
+	fill!(view(C.changed, I...), true)
 	mark_for_update(C)
     return V # for seamless consistency with Base.setindex!
-end
-
-# Ensures that this is lazy, i.e., the CartesianIndices are computed when needed, not allocated in advance
-_efficient_cart_indices(M, I...) = CartesianIndices(M)[I...] # fallback
-_efficient_cart_indices(M, i::Integer, J) = CartesianIndices(M)[i:i, J]
-_efficient_cart_indices(M, I, j::Integer) = CartesianIndices(M)[I, j:j]
-
-function _set_rgb!(C::Canvas{T}, colormap, V::AbstractArray, cart_indices) where T
-	rgb = C.rgb
-    for (i, idx) in enumerate(cart_indices)
-		V_T = V[i] isa T ? V[i] : convert(T, V[i])
-        color_V = UInt8.(colormap(V_T)) # should be a tuple of 3 elements
-        rgb[1, idx] = color_V[1]
-        rgb[2, idx] = color_V[2]
-        rgb[3, idx] = color_V[3]
-    end
 end
 
 
@@ -759,7 +774,7 @@ function to_gpu(tex::Array{UInt8,3}, textureP)
 end
 
 function to_gpu(C::Canvas)
-	rgb_immediately || map_to_rgb!(C, C.colormap)
+	map_changed_to_rgb!(C)
 	GLFW.MakeContextCurrent(C.window)
 	textureP = [C.sprite.texture]
 	to_gpu(C.rgb, textureP) 
