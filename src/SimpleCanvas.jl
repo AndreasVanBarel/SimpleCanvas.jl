@@ -72,7 +72,8 @@ mutable struct Canvas{T} <: AbstractMatrix{T}
     m::Matrix{T}
 	rgb::Array{UInt8, 3} # RGB matrix
 	colormap::Function # T -> UInt8[3] 
-    window
+    window # nothing once the canvas is closed
+	window_lock::ReentrantLock # held while drawing and while destroying the window, such that these never overlap
 	sprite
 
 	# Tasks
@@ -127,7 +128,7 @@ function canvas(m::AbstractMatrix{T}, width::Integer, height::Integer; name::Str
 	rgb = Array{UInt8, 3}(undef, 3, size(m)[1], size(m)[2])
 	drawing_cond = Threads.Condition()
 	cmap = default_colormap(T)
-    C = Canvas{T}(m, rgb, cmap, nothing, nothing,
+    C = Canvas{T}(m, rgb, cmap, nothing, ReentrantLock(), nothing,
 		nothing, nothing, drawing_cond,
 		0, 0, true, default_fps, 1/default_fps, (width, height),
 		default_show_fps, default_diagnostic_level, name)
@@ -151,6 +152,7 @@ function canvas(m::AbstractMatrix{T}, width::Integer, height::Integer; name::Str
 	C.polling_task = @task polling_task(C)
 	schedule(C.polling_task)
 	C.drawing_task = spawn_drawing_task(C)
+	push!(open_canvases, C)
     return C
 end
 
@@ -249,16 +251,35 @@ end
 """
 	close(C::Canvas)
 
-Closes the canvas `C`, releasing its resources.
+Closes the canvas `C`, releasing its resources. If called from another thread than the main thread, the canvas is closed as soon as the main thread is available.
 """
 function close(C::Canvas)
-	free(C.sprite)
-	isnothing(C.window) && return
-    GLFW.SetWindowShouldClose(C.window, true)
-    GLFW.DestroyWindow(C.window)
-	C.window = nothing
+	lock(C.window_lock) # Waits for the drawing task to finish the current draw
+	try
+		isnothing(C.window) && return
+		GLFW.SetWindowShouldClose(C.window, true)
+		Threads.threadid() == 1 || return # Only the main thread may destroy the window. The polling task will do so.
+		GLFW.DestroyWindow(C.window) # Also destroys the OpenGL context and everything in it, such as the texture
+		C.window = nothing
+	finally
+		unlock(C.window_lock)
+	end
+	filter!(c -> c !== C, open_canvases)
 	try_notify(C.drawing_cond) # Lets the drawing task finish
-    return
+	return
+end
+
+# Canvases that are still open when Julia exits must be closed before GLFW terminates, since the drawing tasks may still be using them.
+# This is guaranteed because exit hooks run in reverse order, and the hook of GLFW.jl was registered earlier. 
+const open_canvases = Canvas[] # Only modified on the main thread
+__init__() = atexit(close_all)
+function close_all()
+	canvases = copy(open_canvases)
+	isempty(canvases) && return
+	foreach(close, canvases)
+	# Give all tasks the time to finish. Without this, Julia crashed on exit if another thread was still writing to a canvas, apparently due to an unfinished sleep in mark_for_update.
+	timedwait(() -> all(C -> istaskdone(C.drawing_task) && istaskdone(C.polling_task), canvases), 1.0; pollint=0.005)
+	return
 end
 
 function make_framebuffer_size_callback(C::Canvas)
@@ -401,7 +422,7 @@ function drawing_task(C::Canvas)
 			yield() # in case both waits immediately return (i.e., draws take longer than a frame), such that any other task has a chance to run on this thread.
 		end
 	catch e 
-		isnothing(C.window) || @error("Drawing task for $(C.name) closed by error:\n$e")
+		@error("Drawing task for $(C.name) closed by error:\n$e")
 	end
 	debug("drawing task for $(C.name) finished")
 end
@@ -436,15 +457,21 @@ end
 
 # Uploads the matrix to the GPU and redraws. May be called from any thread; it doesn't use GLFW functions that are restricted to the main thread.
 function update_draw!(C::Canvas)
-	GLFW.MakeContextCurrent(C.window)
-	C.diagnostic_level >= 1 && println("Canvas '$(C.name)': upload to GPU & redraw")
-	glViewport(0, 0, @atomic(C.framebuffer_size)...) # In case the window was resized
-	update!(C) 
-	err = glGetError()
-	if err != 0
-		throw(ErrorException("GL Error code $err"))
+	lock(C.window_lock) # Prevents the window from being destroyed while drawing
+	try
+		isnothing(C.window) && return
+		GLFW.MakeContextCurrent(C.window)
+		C.diagnostic_level >= 1 && println("Canvas '$(C.name)': upload to GPU & redraw")
+		glViewport(0, 0, @atomic(C.framebuffer_size)...) # In case the window was resized
+		update!(C) 
+		err = glGetError()
+		if err != 0
+			throw(ErrorException("GL Error code $err"))
+		end
+	finally
+		isnothing(C.window) || detach_context() # Not allowed after GLFW has terminated
+		unlock(C.window_lock)
 	end
-	detach_context()
 	return 
 end
 
