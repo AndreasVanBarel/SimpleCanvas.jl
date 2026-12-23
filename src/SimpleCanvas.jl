@@ -129,6 +129,7 @@ get_height(C::Canvas) = size(C.m)[1]
 
 function Canvas{T}(M::AbstractMatrix; width::Integer=size(M,2), height::Integer=size(M,1), name::AbstractString=default_name, colormap::Function=default_colormap(T), fps::Real=default_fps, show_fps::Bool=default_show_fps) where T 
 	debug("Creating canvas for matrix on thread $(Threads.threadid())")
+	_check_fps(fps)
 	m = Matrix{T}(M) # Ensures that the matrix is copied and stored in a contiguous block of memory
 	rgb = zeros(UInt8, 3, size(m)...)
 	drawing_cond = Threads.Condition()
@@ -516,22 +517,26 @@ end
 ## Options ##
 #############
 
+_check_open(C::Canvas) = isnothing(C.window) && error("The canvas '$(C.name)' is closed.")
+
 """
-	name!(C::Canvas, name::String)
+	name!(C::Canvas, name::AbstractString)
 
 Sets the window name of `C`.
 """
-function name!(C::Canvas, name::String)
+function name!(C::Canvas, name::AbstractString)
+	_check_open(C)
 	C.name = name
-	GLFW.SetWindowTitle(C.window, name)
+	GLFW.SetWindowTitle(C.window, C.name)
 end
 
 """
-	window_size!(C::Canvas, width::Int, height::Int)
+	window_size!(C::Canvas, width::Integer, height::Integer)
 
 Sets the window size to `width` × `height`.
 """
-function window_size!(C::Canvas, width::Int, height::Int)
+function window_size!(C::Canvas, width::Integer, height::Integer)
+	_check_open(C)
 	GLFW.SetWindowSize(C.window, width, height)
 end
 
@@ -561,8 +566,10 @@ end
 Sets the target frames per second.
 """
 function target_fps!(C::Canvas, fps::Real)
+	_check_fps(fps)
 	C.fps = fps
 end
+_check_fps(fps) = fps > 0 || throw(ArgumentError("The target fps must be positive, but is $fps."))
 
 """
 	show_fps!(C::Canvas, show::Bool=true)
@@ -671,7 +678,7 @@ end
 """
 	colormap_grayscale(v)
 
-Colormap from black (0) to white (1), or from 0 to 255 if `v` is an integer. Values outside of this range are truncated. This is the default for real numbers and for `UInt8`.
+Colormap from black (0) to white (1), or from 0 to 255 if `v` is an integer. Values outside of this range are truncated. This is the default for real numbers (except `Bool`) and for `UInt8`.
 """
 function colormap_grayscale(v)
 	v < 0 && (v = 0.0) # truncation
@@ -707,7 +714,7 @@ end
 """
 	colormap_spy(v)
 
-Colormap that shows zeros and `nothing` in black, and all other values in white. This is the default for elements that are not real numbers or colors.
+Colormap that shows zeros and `nothing` in black, and all other values in white. This is the default for elements that are not real numbers or colors, and for `Bool`.
 """
 colormap_spy(v) = isnothing(v) ? UInt8.((0,0,0)) : UInt8.((255,255,255))
 colormap_spy(v::Number) = iszero(v) ? UInt8.((0,0,0)) : UInt8.((255,255,255))
@@ -747,6 +754,7 @@ end
 # default colormaps during construction
 default_colormap(::Type{<:Any}) = colormap_spy
 default_colormap(::Type{<:Real}) = colormap_grayscale
+default_colormap(::Type{Bool}) = colormap_spy # Bool is an Integer, so with colormap_grayscale true would be almost black
 default_colormap(::Type{<:Unsigned}) = colormap_rgb
 default_colormap(::Type{UInt8}) = colormap_grayscale
 default_colormap(::Type{NTuple{3,UInt8}}) = colormap_identity
@@ -759,7 +767,7 @@ Sets the color mapping function. `colormap` maps an element of type `T` to a `Tu
 	
 # Predefined colormaps
 For real numbers:
-- `colormap_grayscale`: From black (0) to white (1). For integers, from black (0) to white (255). Default for real numbers and `UInt8`.
+- `colormap_grayscale`: From black (0) to white (1). For integers, from black (0) to white (255). Default for real numbers (except `Bool`) and `UInt8`.
 - `colormap_blue_to_red`: From blue (0) to red (1), via cyan, green and yellow.
 - `colormap_wheel`: Around the color wheel, starting (0) and ending (1) at blue.
 
@@ -768,7 +776,7 @@ For elements that are colors themselves:
 - `colormap_identity`: Default for `NTuple{3, UInt8}`.
 
 For any type:
-- `colormap_spy`: Black for zeros and `nothing`, white for all other values. Default for all types not covered by the colormaps above.
+- `colormap_spy`: Black for zeros and `nothing`, white for all other values. Default for `Bool` and all types not covered by the colormaps above.
 
 # Notes
 If the colormap fails for some elements, e.g., because a value is larger than 255, an error is displayed and these elements keep their previous color.
