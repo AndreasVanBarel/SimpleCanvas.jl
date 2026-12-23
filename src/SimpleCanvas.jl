@@ -81,7 +81,7 @@ mutable struct Canvas{T} <: AbstractMatrix{T}
 
 	# Timing and update management
     last_update::UInt64 # last time that update!() was called (time at the start of the call)
-	next_update::UInt64 # earliest next time that a call may yield to the drawing task
+	next_update::UInt64 # earliest next time that a call may yield to the drawing task. Only used if there is a single thread.
 	@atomic update_pending::Bool # whether there is a change to m that is not uploaded to the GPU and thus not reflected on the canvas
 	fps::Number # target frames per second under load
 	E_Δt_iteration::Float64 # exponential moving average of the time between iterations
@@ -476,21 +476,27 @@ end
 
 # Marks the canvas as changed and wakes the drawing task if needed.
 # If an update was already pending, the drawing task has yet to clear the flag, and it only reads the pixels after that. The atomic swap guarantees that no change is missed.
+# Returns whether this is the first request since the last draw.
 @inline function request_update(C::Canvas)
 	was_pending = @atomicswap C.update_pending = true
 	was_pending || try_notify(C.drawing_cond)
-	return
+	return !was_pending
 end
 
 @inline function mark_for_update(C::Canvas)
 	isnothing(C.window) && return # The canvas was closed
-	request_update(C)
-	t = time_ns()
-	if t > C.next_update
-		C.next_update = t + round(UInt64, 1e9/C.fps) # Ensures that we won't yield again until at least 1/fps seconds have passed
+	is_first = request_update(C)
+	if drawing_task_has_own_thread()
+		should_pause = is_first
+	else
+		# The drawing task only runs while we pause, so pausing only on the first write after a draw isn't enough: the next draw is likely not due yet at that point.
+		t = time_ns()
+		should_pause = t > C.next_update
+		should_pause && (C.next_update = t + round(UInt64, 1e9/C.fps)) # Ensures that we won't yield again until at least 1/fps seconds have passed
 		# Note that the drawing task will refine C.next_update once it is clear how long the update took. This is a mere minimal time between updates.
-		sleep(0.001) # This ensures a 'long' yield to the polling task, and to the drawing task if it has no thread of its own
 	end
+	should_pause && sleep(0.001) # This ensures a 'long' yield to the polling task, and to the drawing task if it has no thread of its own
+	return
 end
 
 @inline function try_notify(cond)
