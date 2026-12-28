@@ -34,7 +34,6 @@ export colormap_rgb, colormap_identity, colormap_spy
 
 using GLFW
 using ModernGL
-using LinearAlgebra
 
 using Base.Threads
 
@@ -222,7 +221,7 @@ function configure_context(C::Canvas)
 
     # Shader programs
 	global programs = GLPrograms.generatePrograms() # Compile the shader programs
-	glUseProgram(programs.sprite); glUniformMatrix3fv(programs.sprite_camLoc, 1, false, Matrix{Float32}(I,3,3)); # Set Camera values on the gpu
+	glUseProgram(programs.sprite); glUniformMatrix3fv(programs.sprite_camLoc, 1, false, Float32[1 0 0; 0 1 0; 0 0 1]); # Set Camera values on the gpu
 
 	gpu_allocate() # Allocate buffers on the GPU	
 end

@@ -5,7 +5,6 @@ export VEC_ORIGIN, VEC_EX, VEC_EY
 export p_to_n, n_to_p
 
 import Base: +,-,*,/,rand
-import LinearAlgebra: norm, dot
 
 struct Vec2d
     x::Float32
@@ -17,9 +16,6 @@ end
 *(c,a::Vec2d) = Vec2d(c*a.x,c*a.y)
 *(a::Vec2d,c) = *(c,a)
 /(a::Vec2d,c) = Vec2d(a.x/c,a.y/c)
-norm(v::Vec2d) = sqrt(v.x*v.x+v.y*v.y)
-dot(a::Vec2d,b::Vec2d) = a.x*b.x + a.y*b.y
-dist(a::Vec2d,b::Vec2d) = norm(a-b)
 const VEC_ORIGIN = Vec2d(0f0,0f0)
 const VEC_EX = Vec2d(1f0,0f0)
 const VEC_EY = Vec2d(0f0,1f0)
